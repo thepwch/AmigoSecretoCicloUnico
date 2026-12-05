@@ -39,13 +39,37 @@
             <p class="text-slate-500 font-medium">Conectando con el evento...</p>
         </div>
 
+        <!-- PIN DE ADMINISTRADOR -->
+        <div id="pin-view" class="hidden max-w-sm mx-auto bg-white rounded-2xl shadow-sm border border-slate-200 p-8 text-center space-y-5">
+            <div class="w-16 h-16 bg-indigo-50 text-indigo-600 rounded-full flex items-center justify-center mx-auto text-2xl shadow-inner">
+                <i class="fa-solid fa-lock"></i>
+            </div>
+            <div>
+                <h2 id="pin-title" class="text-xl font-bold text-slate-900">Acceso de administrador</h2>
+                <p id="pin-subtitle" class="text-sm text-slate-500 mt-1">Ingresa tu PIN para administrar los sorteos.</p>
+            </div>
+            <form onsubmit="enviarPin(event)" class="space-y-3">
+                <input type="password" inputmode="numeric" id="pin-input" placeholder="PIN" required class="w-full px-4 py-3 border border-slate-300 rounded-xl text-center text-lg tracking-widest focus:ring-2 focus:ring-indigo-500 focus:outline-none">
+                <input type="password" inputmode="numeric" id="pin-input-2" placeholder="Repite el PIN" class="hidden w-full px-4 py-3 border border-slate-300 rounded-xl text-center text-lg tracking-widest focus:ring-2 focus:ring-indigo-500 focus:outline-none">
+                <p id="pin-error" class="hidden text-xs text-rose-600"></p>
+                <button type="submit" id="pin-button" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 px-6 rounded-xl shadow-md transition-all">Entrar</button>
+            </form>
+        </div>
+
         <!-- EVENT SELECTOR -->
         <div id="selector-view" class="hidden max-w-md mx-auto bg-white rounded-2xl shadow-sm border border-slate-200 p-8 text-center space-y-6">
+            <div class="text-left">
+                <h2 class="text-lg font-bold text-slate-900"><i class="fa-solid fa-list text-indigo-600 mr-2"></i> Mis sorteos</h2>
+                <div id="events-list" class="space-y-2 mt-3">
+                    <p class="text-sm text-slate-400 text-center py-4">Cargando sorteos...</p>
+                </div>
+            </div>
+            <div class="border-t border-slate-100"></div>
             <div class="w-16 h-16 bg-indigo-50 text-indigo-600 rounded-full flex items-center justify-center mx-auto text-2xl shadow-inner">
                 <i class="fa-solid fa-calendar-days"></i>
             </div>
             <div>
-                <h2 class="text-xl font-bold text-slate-900">Elige o Crea tu Evento</h2>
+                <h2 class="text-xl font-bold text-slate-900">Crear un sorteo nuevo</h2>
                 <p class="text-sm text-slate-500 mt-1">Ingresa un nombre corto (sin espacios) para identificar el grupo o evento.</p>
             </div>
             <div class="space-y-4">
@@ -201,6 +225,7 @@
 
     <footer class="text-center py-6 text-xs text-slate-400">
         Amigo Secreto App &bull; Multi-Evento Firebase & Tradición Papelitos
+        <div id="app-version" class="mt-1 font-mono"></div>
     </footer>
 
     <!-- Firebase SDKs & App Script -->
@@ -225,25 +250,129 @@
             participants: []
         };
 
+        // Cambia este número en cada actualización para saber si ya se publicó
+        const APP_VERSION = "1.2.0";
+        const APP_VERSION_FECHA = "05/12/2026";
+        const CONFIG_ID = "_config"; // documento con el PIN (eventos/_config)
+
+        // ---------- PIN de administrador ----------
+        async function hashPin(pin) {
+            const data = new TextEncoder().encode('amigo-secreto:' + pin);
+            const buf = await crypto.subtle.digest('SHA-256', data);
+            return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+        function leerLocal(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+        function guardarLocal(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+        let pinResolver = null, pinHashGuardado = null;
+
+        // Muestra la pantalla de PIN si hace falta; se resuelve cuando el admin entra
+        async function requerirAdmin() {
+            const snap = await getDoc(doc(window.db, 'eventos', CONFIG_ID));
+            pinHashGuardado = snap.exists() ? (snap.data().pinHash || null) : null;
+            if (pinHashGuardado && leerLocal('as_admin') === pinHashGuardado) return;
+
+            const crear = !pinHashGuardado;
+            document.getElementById('pin-title').innerText = crear ? "Crea tu PIN de administrador" : "Acceso de administrador";
+            document.getElementById('pin-subtitle').innerText = crear
+                ? "Es la primera vez. Define un PIN (mínimo 4 dígitos) para proteger tus sorteos."
+                : "Ingresa tu PIN para administrar los sorteos.";
+            document.getElementById('pin-input-2').classList.toggle('hidden', !crear);
+            document.getElementById('pin-input-2').required = crear;
+            document.getElementById('pin-button').innerText = crear ? "Guardar PIN" : "Entrar";
+            document.getElementById('app-mode-badge').innerText = "Acceso";
+            document.getElementById('loading-view').classList.add('hidden');
+            document.getElementById('pin-view').classList.remove('hidden');
+            await new Promise(res => { pinResolver = res; });
+            document.getElementById('pin-view').classList.add('hidden');
+        }
+
+        window.enviarPin = async function(e) {
+            e.preventDefault();
+            const pin = document.getElementById('pin-input').value.trim();
+            const errEl = document.getElementById('pin-error');
+            const error = msg => { errEl.innerText = msg; errEl.classList.remove('hidden'); };
+            errEl.classList.add('hidden');
+
+            if (!pinHashGuardado) {
+                const pin2 = document.getElementById('pin-input-2').value.trim();
+                if (pin.length < 4) return error("El PIN debe tener al menos 4 caracteres.");
+                if (pin !== pin2) return error("Los PIN no coinciden.");
+                const h = await hashPin(pin);
+                await setDoc(doc(window.db, 'eventos', CONFIG_ID), { pinHash: h });
+                pinHashGuardado = h;
+                guardarLocal('as_admin', h);
+                return pinResolver && pinResolver();
+            }
+            const h = await hashPin(pin);
+            if (h !== pinHashGuardado) {
+                document.getElementById('pin-input').value = '';
+                return error("PIN incorrecto.");
+            }
+            guardarLocal('as_admin', h);
+            pinResolver && pinResolver();
+        }
+
+        // ---------- Lista de sorteos ----------
+        async function renderEventsList() {
+            const listEl = document.getElementById('events-list');
+            try {
+                const snap = await getDocs(collection(window.db, 'eventos'));
+                const evs = [];
+                snap.forEach(d => { if (d.id !== CONFIG_ID) evs.push({ id: d.id, ...d.data() }); });
+                if (evs.length === 0) {
+                    listEl.innerHTML = `<p class="text-sm text-slate-400 text-center py-4">Todavía no hay sorteos.</p>`;
+                    return;
+                }
+                evs.sort((a, b) => (a.nombre || a.id).localeCompare(b.nombre || b.id));
+                listEl.innerHTML = evs.map(ev => {
+                    const sorteado = ev.estado === 'sorteado';
+                    return `<a href="?evento=${encodeURIComponent(ev.id)}" class="flex justify-between items-center border border-slate-200 rounded-xl px-4 py-3 hover:bg-slate-50 transition-colors">
+                        <div>
+                            <p class="font-semibold text-slate-800 text-sm">${ev.nombre || ev.id}</p>
+                            <p class="text-xs text-slate-400 font-mono">${ev.id}</p>
+                        </div>
+                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold ${sorteado ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${sorteado ? 'Sorteado' : 'Configuración'}</span>
+                    </a>`;
+                }).join('');
+            } catch (err) {
+                console.error(err);
+                listEl.innerHTML = `<p class="text-xs text-rose-600 text-center py-4">No se pudo cargar la lista de sorteos (${err.code || err.message}).</p>`;
+            }
+        }
+
         window.addEventListener('DOMContentLoaded', async () => {
+            document.getElementById('app-version').textContent = `Versión ${APP_VERSION} · ${APP_VERSION_FECHA}`;
             const urlParams = new URLSearchParams(window.location.search);
             const eventId = urlParams.get('evento');
             const token = urlParams.get('token');
 
+            try {
+                const app = initializeApp(firebaseConfig);
+                window.db = getFirestore(app);
+            } catch (err) {
+                console.error("Error al inicializar Firebase:", err);
+                alert("Error al conectar con Firebase.");
+                return;
+            }
+
             if (!eventId) {
+                document.getElementById('event-slug-badge').innerText = "Sin evento";
+                try { await requerirAdmin(); } catch (err) { console.error(err); alert("Error al conectar con Firebase."); return; }
                 document.getElementById('loading-view').classList.add('hidden');
                 document.getElementById('selector-view').classList.remove('hidden');
                 document.getElementById('app-mode-badge').innerText = "Inicio";
-                document.getElementById('event-slug-badge').innerText = "Sin evento";
+                renderEventsList();
                 return;
             }
 
             window.currentEventId = eventId.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
+            if (!window.currentEventId || window.currentEventId === CONFIG_ID) { window.location.search = ''; return; }
             document.getElementById('event-slug-badge').innerText = `Evento: ${window.currentEventId}`;
 
             try {
-                const app = initializeApp(firebaseConfig);
-                window.db = getFirestore(app);
+                // El panel admin (sin token) pide PIN; la revelación (con token) no
+                if (!token) await requerirAdmin();
 
                 const eventRef = doc(window.db, 'eventos', window.currentEventId);
                 const eventSnap = await getDoc(eventRef);
